@@ -1,0 +1,63 @@
+version: '3.8'
+
+services:
+  ibkr-data-test:
+    build: .
+    container_name: ibkr-data-test
+    restart: "no"  # Don't restart automatically - this is a test script
+    
+    # Network configuration for connecting to host
+    network_mode: "host"  # Use host networking to connect to TWS/Gateway on localhost
+    
+    # Environment variables (override these as needed)
+    environment:
+      - IB_HOST=127.0.0.1  # Use localhost since we're using host networking
+      - IB_PORT=7497       # Paper trading port (7496 for live)
+      - IB_CLIENT_ID=1
+      - SYMBOL=AAPL
+      - EXCHANGE=SMART
+      - CURRENCY=USD
+      - PRIMARY_EXCHANGE=NASDAQ
+      - HIST_DURATION=1 D
+      - HIST_BAR_SIZE=5 mins
+      - HIST_WHAT=TRADES
+      - HIST_USE_RTH=1
+      - MARKET_DATA_TYPE=1  # 1=live, 3=delayed, 4=delayed-frozen
+    
+    # Optional: Mount a volume for logs if you want to persist them
+    volumes:
+      - ./logs:/app/logs
+    
+    # Ensure the container runs in foreground and shows logs
+    stdin_open: true
+    tty: true
+
+# Alternative configuration for Docker Desktop (Mac/Windows)
+# Uncomment this section and comment out the above if you're using Docker Desktop
+# and need to connect to host.docker.internal instead of localhost
+#
+# services:
+#   ibkr-data-test:
+#     build: .
+#     container_name: ibkr-data-test
+#     restart: "no"
+#     
+#     environment:
+#       - IB_HOST=host.docker.internal  # For Docker Desktop on Mac/Windows
+#       - IB_PORT=7497
+#       - IB_CLIENT_ID=1
+#       - SYMBOL=AAPL
+#       - EXCHANGE=SMART
+#       - CURRENCY=USD
+#       - PRIMARY_EXCHANGE=NASDAQ
+#       - HIST_DURATION=1 D
+#       - HIST_BAR_SIZE=5 mins
+#       - HIST_WHAT=TRADES
+#       - HIST_USE_RTH=1
+#       - MARKET_DATA_TYPE=1
+#     
+#     volumes:
+#       - ./logs:/app/logs
+#     
+#     stdin_open: true
+#     tty: true
