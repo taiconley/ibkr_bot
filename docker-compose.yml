@@ -1,30 +1,98 @@
 version: '3.8'
 
+networks:
+  ibkr-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+
 services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: ibkr-postgres
+    restart: unless-stopped
+    
+    environment:
+      POSTGRES_DB: ibkr_data
+      POSTGRES_USER: ibkr_user
+      POSTGRES_PASSWORD: ibkr_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    
+    ports:
+      - "5432:5432"  # Expose PostgreSQL port for DBeaver connection
+    
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d  # Initialization scripts
+    
+    networks:
+      - ibkr-network
+    
+    # Performance tuning for development
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_stat_statements
+      -c pg_stat_statements.track=all
+      -c max_connections=200
+      -c shared_buffers=256MB
+      -c effective_cache_size=1GB
+      -c maintenance_work_mem=64MB
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=16MB
+      -c default_statistics_target=100
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c work_mem=4MB
+      -c min_wal_size=1GB
+      -c max_wal_size=4GB
+
+  # IBKR Data Application
   ibkr-data-test:
     build: .
     container_name: ibkr-data-test
     restart: "no"  # Don't restart automatically - this is a test script
+    depends_on:
+      - postgres
     
-    # Network configuration for connecting to host
-    network_mode: "host"  # Use host networking to connect to TWS/Gateway on localhost
+    # Use custom network instead of host networking to allow DB connection
+    networks:
+      - ibkr-network
+    
+    # Add extra_hosts to connect to TWS/Gateway on host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     
     # Environment variables (override these as needed)
     environment:
-      - IB_HOST=127.0.0.1  # Use localhost since we're using host networking
+      # IBKR Connection
+      - IB_HOST=host.docker.internal  # Connect to TWS/Gateway on host
       - IB_PORT=7497       # Paper trading port (7496 for live)
       - IB_CLIENT_ID=1
+      
+      # Contract Settings
       - SYMBOL=AAPL
       - EXCHANGE=SMART
       - CURRENCY=USD
       - PRIMARY_EXCHANGE=NASDAQ
+      
+      # Historical Data Settings
       - HIST_DURATION=1 D
       - HIST_BAR_SIZE=5 mins
       - HIST_WHAT=TRADES
       - HIST_USE_RTH=1
       - MARKET_DATA_TYPE=1  # 1=live, 3=delayed, 4=delayed-frozen
+      
+      # Database Connection
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=ibkr_data
+      - DB_USER=ibkr_user
+      - DB_PASSWORD=ibkr_password
     
-    # Optional: Mount a volume for logs if you want to persist them
+    # Mount volumes for logs and configuration
     volumes:
       - ./logs:/app/logs
     
