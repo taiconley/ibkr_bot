@@ -366,7 +366,12 @@ class DataValidator:
             ))
             return issues
         
-        now = datetime.now()
+        # Use timezone-aware datetime for comparison
+        from datetime import timezone
+        if timestamp.tzinfo is not None:
+            now = datetime.now(timezone.utc)
+        else:
+            now = datetime.now()
         
         # Check if timestamp is too far in the future
         if timestamp > now + timedelta(hours=1):

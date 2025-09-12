@@ -44,11 +44,11 @@ class IBKRIntegrationTester:
         print("🚀 Starting IBKR Integration Tests")
         print("=" * 50)
         
+        # Test connection first (before configuration affects the client)
+        await self.test_connection()
+        
         # Test configuration
         await self.test_configuration()
-        
-        # Test connection
-        await self.test_connection()
         
         # Test historical data
         await self.test_historical_data()
@@ -68,6 +68,9 @@ class IBKRIntegrationTester:
         
         # Print summary
         self.print_test_summary()
+        
+        # Cleanup connection
+        await self.cleanup_connection()
         
     async def test_configuration(self):
         """Test IBKR configuration management."""
@@ -108,19 +111,34 @@ class IBKRIntegrationTester:
         print("\n🔌 Testing IBKR Connection")
         print("-" * 30)
         
-        try:
-            # Test connection
+        # Check if we're in mock mode
+        print(f"Mock mode: {ibkr_client.mock_mode}")
+        
+        if ibkr_client.mock_mode:
+            print("✅ Running in mock mode - no TWS/Gateway needed")
             connected = await ibkr_client.connect()
-            print(f"   Connection: {'✅ CONNECTED' if connected else '❌ FAILED'}")
+            print(f"Connection result: {connected}")
+            self.test_results["connection"] = {
+                "success": True,
+                "connected": connected,
+                "mock_mode": True
+            }
+            return
+        
+        print("🔌 Attempting real IBKR connection...")
+        print("   This will timeout in 10 seconds if TWS/Gateway is not configured")
+        
+        try:
+            # Try connection with short timeout - same as quick test
+            connected = await asyncio.wait_for(ibkr_client.connect(), timeout=10)
             
             if connected:
+                print("✅ SUCCESS: Connected to TWS/Gateway!")
+                print(f"   Status: {ibkr_client.status.value}")
+                
                 # Test health check
                 healthy = await ibkr_client.health_check()
                 print(f"   Health check: {'✅ HEALTHY' if healthy else '❌ UNHEALTHY'}")
-                
-                # Get connection info
-                print(f"   Status: {ibkr_client.status.value}")
-                print(f"   Mock mode: {ibkr_client.mock_mode}")
                 
                 self.test_results["connection"] = {
                     "success": True,
@@ -128,14 +146,27 @@ class IBKRIntegrationTester:
                     "healthy": healthy,
                     "mock_mode": ibkr_client.mock_mode
                 }
+                
+                # Keep connection alive for other tests
+                print("✅ Keeping connection alive for other tests")
             else:
+                print("❌ FAILED: Could not connect")
+                print(f"   Error: {ibkr_client.last_error}")
                 self.test_results["connection"] = {
                     "success": False,
                     "error": ibkr_client.last_error or "Connection failed"
                 }
-            
+                
+        except asyncio.TimeoutError:
+            print("⏰ TIMEOUT: Connection took too long")
+            print("   This usually means:")
+            print("   1. TWS/Gateway is not running")
+            print("   2. API is not enabled in TWS/Gateway")
+            print("   3. Port 7497 is not accessible")
+            print("   4. Trusted IP addresses not configured")
+            self.test_results["connection"] = {"success": False, "error": "Connection timeout"}
         except Exception as e:
-            print(f"❌ Connection test failed: {e}")
+            print(f"❌ ERROR: {e}")
             self.test_results["connection"] = {"success": False, "error": str(e)}
     
     async def test_historical_data(self):
@@ -149,8 +180,9 @@ class IBKRIntegrationTester:
             try:
                 print(f"   Testing {symbol}...")
                 
-                # Fetch recent data
-                end_date = datetime.now()
+                # Fetch recent data with timezone awareness
+                from datetime import timezone
+                end_date = datetime.now(timezone.utc)
                 start_date = end_date - timedelta(days=30)
                 
                 bars = await historical_data_service.fetch_historical_bars(
@@ -356,6 +388,16 @@ class IBKRIntegrationTester:
         """Callback for live data updates."""
         # This would normally process the live data
         pass
+    
+    async def cleanup_connection(self):
+        """Clean up IBKR connection at the end of tests."""
+        try:
+            if ibkr_client.status.value != "disconnected":
+                print("\n🧹 Cleaning up IBKR connection...")
+                await ibkr_client.disconnect()
+                print("✅ Connection closed successfully")
+        except Exception as e:
+            print(f"⚠️  Error during cleanup: {e}")
     
     def print_test_summary(self):
         """Print comprehensive test summary."""

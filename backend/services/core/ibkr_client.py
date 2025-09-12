@@ -63,8 +63,9 @@ class AsyncIBKRWrapper(EWrapper):
     async/await interface for requests.
     """
     
-    def __init__(self):
+    def __init__(self, client_ref=None):
         EWrapper.__init__(self)
+        self.client_ref = client_ref
         self.pending_requests: Dict[int, PendingRequest] = {}
         self.next_valid_order_id: Optional[int] = None
         self.connection_ready = False
@@ -119,11 +120,12 @@ class AsyncIBKRWrapper(EWrapper):
         
         # Convert IBKR bar to our HistoricalBar format
         try:
-            # Handle different date formats
+            # Handle different date formats and make timezone-aware (UTC)
+            from datetime import timezone
             if len(bar.date) == 8:  # YYYYMMDD format
-                timestamp = datetime.strptime(bar.date, "%Y%m%d")
+                timestamp = datetime.strptime(bar.date, "%Y%m%d").replace(tzinfo=timezone.utc)
             else:  # YYYYMMDD HH:MM:SS format
-                timestamp = datetime.strptime(bar.date, "%Y%m%d %H:%M:%S")
+                timestamp = datetime.strptime(bar.date, "%Y%m%d %H:%M:%S").replace(tzinfo=timezone.utc)
                 
             historical_bar = HistoricalBar(
                 timestamp=timestamp,
@@ -132,8 +134,8 @@ class AsyncIBKRWrapper(EWrapper):
                 low_price=str(bar.low),
                 close_price=str(bar.close),
                 volume=int(bar.volume),
-                wap=str(bar.wap) if bar.wap != -1 else None,
-                trade_count=int(bar.count) if bar.count != -1 else None
+                wap=str(bar.wap) if hasattr(bar, 'wap') and bar.wap != -1 else None,
+                trade_count=int(bar.count) if hasattr(bar, 'count') and bar.count != -1 else None
             )
             
             request.data.append(historical_bar)
@@ -195,7 +197,27 @@ class AsyncIBKRWrapper(EWrapper):
             callback = subscription.get('callback')
             if callback:
                 try:
-                    callback(symbol, {tick_name: price, 'timestamp': datetime.now()})
+                    if asyncio.iscoroutinefunction(callback):
+                        # Schedule the coroutine in the main event loop
+                        try:
+                            # Use the stored main loop from the client
+                            if hasattr(self.client_ref, 'main_loop') and self.client_ref.main_loop:
+                                asyncio.run_coroutine_threadsafe(
+                                    callback(symbol, {tick_name: price, 'timestamp': datetime.now()}),
+                                    self.client_ref.main_loop
+                                )
+                            else:
+                                # Fallback: try to get current loop
+                                loop = asyncio.get_running_loop()
+                                asyncio.run_coroutine_threadsafe(
+                                    callback(symbol, {tick_name: price, 'timestamp': datetime.now()}),
+                                    loop
+                                )
+                        except RuntimeError:
+                            # No event loop running, skip async callback
+                            logger.warning(f"No event loop available for async callback for {symbol}")
+                    else:
+                        callback(symbol, {tick_name: price, 'timestamp': datetime.now()})
                 except Exception as e:
                     logger.error(f"Error in market data callback: {e}")
     
@@ -219,7 +241,27 @@ class AsyncIBKRWrapper(EWrapper):
             callback = subscription.get('callback')
             if callback:
                 try:
-                    callback(symbol, {tick_name: size, 'timestamp': datetime.now()})
+                    if asyncio.iscoroutinefunction(callback):
+                        # Schedule the coroutine in the main event loop
+                        try:
+                            # Use the stored main loop from the client
+                            if hasattr(self.client_ref, 'main_loop') and self.client_ref.main_loop:
+                                asyncio.run_coroutine_threadsafe(
+                                    callback(symbol, {tick_name: size, 'timestamp': datetime.now()}),
+                                    self.client_ref.main_loop
+                                )
+                            else:
+                                # Fallback: try to get current loop
+                                loop = asyncio.get_running_loop()
+                                asyncio.run_coroutine_threadsafe(
+                                    callback(symbol, {tick_name: size, 'timestamp': datetime.now()}),
+                                    loop
+                                )
+                        except RuntimeError:
+                            # No event loop running, skip async callback
+                            logger.warning(f"No event loop available for async callback for {symbol}")
+                    else:
+                        callback(symbol, {tick_name: size, 'timestamp': datetime.now()})
                 except Exception as e:
                     logger.error(f"Error in market data callback: {e}")
     
@@ -386,8 +428,8 @@ class AsyncIBKRClient:
     def __init__(self, config: Optional[Any] = None):
         # Use configuration manager if no config provided
         if config is None:
-            config_manager = get_config_manager()
-            self.config = config_manager.get_config()
+            from .ibkr_config import ibkr_config_manager
+            self.config = ibkr_config_manager.load_config()
         else:
             self.config = config
             
@@ -400,6 +442,7 @@ class AsyncIBKRClient:
         self.wrapper: Optional[AsyncIBKRWrapper] = None
         self.client: Optional[EClient] = None
         self.api_thread: Optional[threading.Thread] = None
+        self.main_loop: Optional[asyncio.AbstractEventLoop] = None
         
         # Mock mode for development
         self.mock_mode = not IBAPI_AVAILABLE
@@ -416,7 +459,20 @@ class AsyncIBKRClient:
             True if connection successful, False otherwise
         """
         try:
-            logger.info(f"Connecting to IBKR at {self.config.host}:{self.config.port}")
+            # Force cleanup of any existing connection
+            if self.status == ConnectionStatus.CONNECTED or self.client is not None:
+                logger.warning("Found existing connection during connect, cleaning up first")
+                await self.disconnect()
+                # Extra delay after forced cleanup and increment client ID to avoid conflicts
+                # IBKR needs significant time to release the previous client ID
+                await asyncio.sleep(6.0)  # Increased from 3.0 to 6.0 seconds
+                # Use a different client ID to avoid IBKR conflicts (IBKR supports 1-32)
+                # Increment client ID, wrapping around if necessary
+                old_client_id = self.config.client_id
+                self.config.client_id = (self.config.client_id % 32) + 1
+                logger.info(f"Changed client ID from {old_client_id} to {self.config.client_id} to avoid conflicts")
+            
+            logger.info(f"Connecting to IBKR at {self.config.host}:{self.config.port} with client ID {self.config.client_id}")
             self.status = ConnectionStatus.CONNECTING
             
             if self.mock_mode:
@@ -428,13 +484,15 @@ class AsyncIBKRClient:
                 return True
             
             # Create wrapper and client
-            self.wrapper = AsyncIBKRWrapper()
+            self.wrapper = AsyncIBKRWrapper(client_ref=self)
             self.client = EClient(self.wrapper)
             
             # Connect to TWS/Gateway with timeout protection
             try:
+                # Store the main event loop for callbacks
+                self.main_loop = asyncio.get_running_loop()
                 # Run connection in thread pool to avoid blocking
-                loop = asyncio.get_event_loop()
+                loop = self.main_loop
                 await asyncio.wait_for(
                     loop.run_in_executor(
                         None, 
@@ -451,7 +509,7 @@ class AsyncIBKRClient:
                 self.api_thread.start()
                 
                 # Wait for connection to be ready
-                max_wait_time = min(self.config.timeout, 15)  # Cap at 15 seconds max
+                max_wait_time = min(self.config.connection_timeout, 15)  # Cap at 15 seconds max
                 wait_time = 0
                 
                 while wait_time < max_wait_time:
@@ -489,31 +547,71 @@ class AsyncIBKRClient:
     async def disconnect(self):
         """Disconnect from IBKR."""
         try:
-            if self.status == ConnectionStatus.CONNECTED:
-                logger.info("Disconnecting from IBKR")
-                
-                if self.mock_mode:
-                    self.status = ConnectionStatus.DISCONNECTED
-                    logger.info("Disconnected from IBKR (mock mode)")
-                    return
-                
-                # Disconnect client
-                if self.client:
-                    self.client.disconnect()
-                
-                # Wait for thread to finish
-                if self.api_thread and self.api_thread.is_alive():
-                    self.api_thread.join(timeout=5)
-                
+            logger.info("Disconnecting from IBKR")
+            
+            if self.mock_mode:
                 self.status = ConnectionStatus.DISCONNECTED
-                self.wrapper = None
-                self.client = None
-                self.api_thread = None
-                
-                logger.info("Disconnected from IBKR")
+                self.last_error = None
+                logger.info("Disconnected from IBKR (mock mode)")
+                return
+            
+            # Always attempt cleanup regardless of current status
+            if self.client:
+                try:
+                    # Cancel all market data subscriptions
+                    if hasattr(self.wrapper, 'market_data_subscriptions'):
+                        for req_id in list(self.wrapper.market_data_subscriptions.keys()):
+                            try:
+                                self.client.cancelMktData(req_id)
+                            except Exception as e:
+                                logger.debug(f"Error canceling market data {req_id}: {e}")
+                    
+                    # Disconnect the client using proper IBKR method
+                    self.client.disconnect()
+                    logger.debug("IBKR client disconnect() called")
+                except Exception as e:
+                    logger.warning(f"Error during client disconnect: {e}")
+            
+            # Force thread termination with more aggressive cleanup
+            if self.api_thread and self.api_thread.is_alive():
+                logger.debug("Waiting for API thread to finish...")
+                self.api_thread.join(timeout=8)  # Increased timeout
+                if self.api_thread.is_alive():
+                    logger.warning("API thread did not terminate gracefully, forcing cleanup")
+                    # Give it more time for IBKR to release resources
+                    await asyncio.sleep(3)
+            
+            # Clear any pending requests before cleanup
+            if hasattr(self, 'wrapper') and self.wrapper and hasattr(self.wrapper, 'pending_requests'):
+                logger.debug("Clearing pending requests")
+                self.wrapper.pending_requests.clear()
+            
+            # Complete cleanup
+            self.status = ConnectionStatus.DISCONNECTED
+            self.last_error = None
+            self.wrapper = None
+            self.client = None
+            self.api_thread = None
+            self.main_loop = None
+            self.reconnect_attempts = 0
+            
+            # Notify callbacks
+            await self._notify_connection_callbacks(False)
+            
+            # Longer delay to ensure IBKR fully releases the connection and client ID
+            # IBKR needs significant time to properly release resources
+            await asyncio.sleep(5.0)  # Increased from 2.0 to 5.0 seconds
+            
+            logger.info("Successfully disconnected from IBKR")
                 
         except Exception as e:
             logger.error(f"Error during IBKR disconnect: {e}")
+            # Force cleanup even on error
+            self.status = ConnectionStatus.DISCONNECTED
+            self.wrapper = None
+            self.client = None
+            self.api_thread = None
+            self.main_loop = None
     
     async def get_historical_data(
         self,
@@ -565,14 +663,43 @@ class AsyncIBKRClient:
             self.wrapper.pending_requests[req_id] = request
             
             # Calculate duration
-            duration_days = (end_date - start_date).days
-            duration_str = f"{duration_days} D"
+            duration_delta = end_date - start_date
+            duration_days = duration_delta.days
+            
+            # Handle edge cases for very short durations
+            if duration_days == 0:
+                # For same-day requests, extend to at least 1 day to get valid data
+                # IBKR doesn't handle very short durations well
+                logger.warning(f"Duration too short for {symbol} ({duration_delta}), extending to 1 day")
+                duration_str = "1 D"
+                # Also adjust the start_date to ensure we get the requested data
+                start_date = end_date - timedelta(days=1)
+            elif duration_days < 1:
+                # For durations less than a day, use 1 day minimum
+                logger.info(f"Extending short duration for {symbol} to 1 day")
+                duration_str = "1 D"
+            elif duration_days < 7:
+                # For short durations, use days but ensure minimum of 1
+                duration_str = f"{max(1, duration_days)} D"
+            elif duration_days < 30:
+                # Use days for durations less than a month
+                duration_str = f"{duration_days} D"
+            elif duration_days < 365:
+                # Use weeks for durations less than a year
+                weeks = duration_days // 7
+                duration_str = f"{max(1, weeks)} W"
+            else:
+                # Use months for very long durations
+                months = duration_days // 30
+                duration_str = f"{max(1, months)} M"
+                
+            logger.debug(f"Calculated duration for {symbol}: {duration_str} (original: {duration_delta})")
             
             # Request historical data
             self.client.reqHistoricalData(
                 req_id,
                 contract,
-                end_date.strftime("%Y%m%d %H:%M:%S"),
+                end_date.strftime("%Y%m%d %H:%M:%S UTC"),
                 duration_str,
                 bar_size,
                 data_type,
