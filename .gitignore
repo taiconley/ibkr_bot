@@ -23,6 +23,7 @@ MANIFEST
 
 # Virtual environments
 .env
+.env.example
 .venv
 env/
 venv/
@@ -58,3 +59,5 @@ logs/
 *.json
 data/
 backups/
+
+notes.txt

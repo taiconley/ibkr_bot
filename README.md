@@ -1,6 +1,6 @@
-# IBKR Data Pipeline with PostgreSQL
+# IBKR Trading Platform
 
-A comprehensive Python application for collecting, storing, and analyzing Interactive Brokers market data with PostgreSQL as the central storage layer.
+A comprehensive trading platform with strategy development, backtesting, and live trading capabilities built with FastAPI, Next.js, and PostgreSQL. Features JWT authentication, real-time market data, and a complete REST API with WebSocket support.
 
 ## Prerequisites
 
@@ -11,21 +11,37 @@ A comprehensive Python application for collecting, storing, and analyzing Intera
 
 ## Quick Start
 
-1. **Start TWS/IB Gateway** on your local machine
+1. **Create your environment file:**
+   ```bash
+   cp .env.example .env
+   # Edit .env with your secure credentials (DB_PASSWORD, SECRET_KEY, etc.)
+   ```
+
+2. **Start TWS/IB Gateway** on your local machine
    - Make sure API connections are enabled
    - Note the port (default: 7497 for paper, 7496 for live)
 
-2. **Start the complete stack (PostgreSQL + IBKR app):**
+3. **Start the complete stack:**
    ```bash
-   docker-compose up --build
+   docker compose up -d
    ```
 
-3. **View logs:**
+4. **View logs:**
    ```bash
-   docker-compose logs -f
+   docker compose logs -f backend
    ```
 
-4. **Connect to PostgreSQL with DBeaver:**
+5. **Access the application:**
+   - Frontend: http://localhost:8082
+   - Backend API: http://localhost:8082/api
+   - API Documentation: http://localhost:8082/docs
+   - Alternative Docs: http://localhost:8082/redoc
+
+6. **Login to the application:**
+   - **Admin**: username: `admin`, password: `admin123`
+   - **Trader**: username: `trader`, password: `trader123`
+
+7. **Connect to PostgreSQL with DBeaver:**
    - Host: `localhost`
    - Port: `5432`
    - Database: `ibkr_data`
@@ -61,14 +77,56 @@ Key settings:
 
 If using Docker Desktop, uncomment the alternative configuration in `docker-compose.yml` and change `IB_HOST` to `host.docker.internal`.
 
-## What It Does
+## Features
 
-1. **Connects** to IBKR TWS/Gateway
-2. **Streams live data** for the specified symbol
-3. **Fetches historical data** (1 day of 5-minute bars by default)
-4. **Stores data** in PostgreSQL database with optimized schema
-5. **Displays results** with clear formatting
-6. **Cleanly disconnects**
+### Phase 1 Complete - Core Infrastructure ✅
+1. **FastAPI Backend** - Async REST API with comprehensive middleware
+2. **JWT Authentication** - Complete user management with role-based permissions
+3. **PostgreSQL Database** - Enhanced schema for trading data and strategies
+4. **Redis Cache** - High-performance caching and session management
+5. **API Documentation** - Interactive Swagger UI and ReDoc documentation
+6. **Event System** - Comprehensive event-driven architecture
+7. **Security** - CORS, rate limiting, security headers, and CSP
+8. **System Monitoring** - Health checks, metrics, and configuration management
+
+### Coming in Phase 2 - Data Services
+- Historical market data service
+- Live data streaming
+- Symbol management
+- Data validation and cleaning
+
+### Coming in Phase 3+ - Trading Features
+- Strategy development framework
+- Backtesting engine
+- Live trading capabilities
+- Risk management
+
+## API Endpoints
+
+### Authentication (`/api/v1/auth/`)
+- `POST /login` - User authentication with JWT tokens
+- `POST /refresh` - Token refresh
+- `POST /logout` - User logout  
+- `GET /me` - Current user information
+- `GET /users` - List users (admin only)
+- User management endpoints for admins
+
+### System (`/api/v1/system/`)
+- `GET /health` - Comprehensive health checks
+- `GET /status` - System status and uptime
+- `GET /metrics` - Real-time system metrics (authenticated)
+- `GET /config` - System configuration (admin only)
+- `GET /logs` - System logs (admin only)
+
+### Data (`/api/v1/data/`) - Coming in Phase 2
+- Historical data endpoints
+- Live data streaming
+- Symbol management
+
+### Strategies & Trading - Coming in Phase 3+
+- Strategy management
+- Backtesting
+- Live trading
 
 ## Database Schema
 
@@ -137,7 +195,7 @@ ORDER BY created_at DESC LIMIT 10;
 
 ### Starting Just PostgreSQL
 ```bash
-docker-compose up postgres
+docker compose up postgres
 ```
 
 ### Connecting to PostgreSQL

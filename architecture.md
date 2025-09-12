@@ -4,6 +4,8 @@
 
 This document outlines the complete architecture for a comprehensive IBKR trading platform with abstractions for historical data, live market data, strategy development, backtesting, optimization, and live trading with a web-based UI.
 
+**Implementation Status**: Phase 1 (Core Infrastructure) is complete and operational. Phase 2 (Data Services) is ready to begin.
+
 ## System Architecture
 
 ### High-Level Components
@@ -103,7 +105,8 @@ ibkr-platform/
 │   │   ├── test_services/
 │   │   ├── test_api/
 │   │   └── test_strategies/
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── Dockerfile                     # Backend container configuration
 ├── frontend/                          # React/Next.js frontend
 │   ├── src/
 │   │   ├── components/
@@ -146,7 +149,8 @@ ibkr-platform/
 │   │       └── trading.ts
 │   ├── public/
 │   ├── package.json
-│   └── next.config.js
+│   ├── next.config.js
+│   └── Dockerfile                     # Frontend container configuration
 ├── db/
 │   ├── migrations/                    # Alembic migrations
 │   │   ├── versions/
@@ -155,10 +159,7 @@ ibkr-platform/
 │   │   ├── 01_create_schema.sql       # Enhanced schema
 │   │   └── 02_sample_data.sql
 │   └── alembic.ini
-├── docker/
-│   ├── backend.Dockerfile
-│   ├── frontend.Dockerfile
-│   └── nginx.conf
+├── nginx.conf                          # Nginx reverse proxy configuration
 ├── docker-compose.yml                 # Updated with all services
 ├── docker-compose.dev.yml             # Development environment
 ├── .env.example                       # Updated environment variables
