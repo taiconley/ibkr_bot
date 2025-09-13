@@ -2,42 +2,159 @@ version: '3.8'
 
 # Development override for docker-compose.yml
 # Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+# 
+# This file extends docker-compose.yml with development-specific configurations:
+# - Hot reload for backend and frontend
+# - Volume mounts for live code editing
+# - Development environment variables
+# - Exposed ports for direct access to services
 
 services:
-  # Backend with hot reload
+  # Backend with hot reload and development settings
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: development  # Use development stage if multi-stage
+    
+    # Volume mounts for hot reload
     volumes:
       - ./backend:/app
-      - /app/__pycache__
+      - /app/__pycache__  # Exclude Python cache
+      - ./logs:/app/logs
+      - ./data:/app/data
+      - ./temp:/app/temp
+      - ./db:/app/db
+    
+    # Development environment variables
     environment:
+      # Application settings
       - DEBUG=true
       - LOG_LEVEL=DEBUG
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+      - HOST=0.0.0.0
+      - PORT=8000
+      
+      # Database connection (using fixed IPs from main compose)
+      - DB_HOST=172.25.0.10
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      
+      # Redis connection (using fixed IPs from main compose)
+      - REDIS_HOST=172.25.0.11
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      
+      # IBKR connection
+      - IB_HOST=host.docker.internal
+      - IB_PORT=7497
+      - IB_CLIENT_ID=1
+      - MARKET_DATA_TYPE=1
+      
+      # Security
+      - SECRET_KEY=${SECRET_KEY}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS}
+    
+    # Hot reload command
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--log-level", "debug"]
+    
+    # Keep the fixed IP for IBKR compatibility
+    networks:
+      ibkr-network:
+        ipv4_address: 172.25.0.100  # Same fixed IP as production
+    
+    # For IBKR connection to host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    
+    # Expose port for direct access during development
+    ports:
+      - "8000:8000"
 
-  # Frontend with hot reload
+  # Frontend with hot reload and development settings
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: development  # Use development stage if multi-stage
+    
+    # Volume mounts for hot reload
     volumes:
       - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+      - /app/node_modules    # Exclude node_modules to avoid conflicts
+      - /app/.next          # Exclude Next.js build cache
+    
+    # Development environment variables
     environment:
       - NODE_ENV=development
-      - NEXT_PUBLIC_API_URL=http://localhost/api
-      - NEXT_PUBLIC_WS_URL=ws://localhost/ws
+      - NEXT_PUBLIC_API_URL=http://localhost:8082/api  # Through nginx
+      - NEXT_PUBLIC_WS_URL=ws://localhost:8082/ws      # Through nginx
+      - WATCHPACK_POLLING=true  # For hot reload in Docker
+      - CHOKIDAR_USEPOLLING=true  # For file watching
+    
+    # Hot reload command
     command: ["npm", "run", "dev"]
+    
+    # Keep the fixed IP
+    networks:
+      ibkr-network:
+        ipv4_address: 172.25.0.200
+    
+    # Expose port for direct access during development
+    ports:
+      - "3000:3000"
 
   # PostgreSQL with exposed port for development tools
   postgres:
+    # Add port exposure for development tools (pgAdmin, DBeaver, etc.)
     ports:
       - "5432:5432"
+    
+    # Add development-specific environment for easier debugging
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      # Enable logging for development
+      POSTGRES_LOGGING_COLLECTOR: "on"
+      POSTGRES_LOG_STATEMENT: "all"
 
   # Redis with exposed port for development tools
   redis:
+    # Add port exposure for development tools (Redis CLI, RedisInsight, etc.)
     ports:
       - "6379:6379"
+    
+    # Development-friendly Redis configuration
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --loglevel verbose
+
+  # Nginx with development configuration
+  nginx:
+    # Expose main port for development
+    ports:
+      - "8082:8080"  # Main port (same as production)
+      - "443:443"    # HTTPS port
+    
+    # Add development-specific nginx config if needed
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf
+      - ./nginx-dev.conf:/etc/nginx/conf.d/dev.conf:ro  # Optional dev-specific config
+
+# Networks must be defined to use the same fixed IP setup
+networks:
+  ibkr-network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.25.0.0/16
+          gateway: 172.25.0.1
+
+# Volumes for development data persistence
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local

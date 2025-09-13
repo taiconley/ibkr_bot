@@ -326,25 +326,32 @@ class AccountService:
                 'last_updated': datetime.now().isoformat()
             }
             
+            # Always include position metrics for the response model
+            positions = await self.get_positions(account_id)
+            position_value = sum(
+                float(pos.market_value or 0) for pos in positions
+            )
+            unrealized_pnl = sum(
+                float(pos.unrealized_pnl or 0) for pos in positions
+            )
+            
+            portfolio_info.update({
+                'position_value': position_value,
+                'position_count': len(positions),
+                'unrealized_pnl': unrealized_pnl,
+                'realized_pnl': 0.0,  # TODO: Implement realized P&L tracking
+            })
+            
             if include_positions:
-                positions = await self.get_positions(account_id)
-                position_value = sum(
-                    float(pos.market_value or 0) for pos in positions
-                )
-                
-                portfolio_info.update({
-                    'position_value': position_value,
-                    'position_count': len(positions),
-                    'positions': [
-                        {
-                            'symbol': pos.symbol,
-                            'quantity': pos.quantity,
-                            'market_value': float(pos.market_value or 0),
-                            'unrealized_pnl': float(pos.unrealized_pnl or 0)
-                        }
-                        for pos in positions
-                    ]
-                })
+                portfolio_info['positions'] = [
+                    {
+                        'symbol': pos.symbol,
+                        'quantity': pos.quantity,
+                        'market_value': float(pos.market_value or 0),
+                        'unrealized_pnl': float(pos.unrealized_pnl or 0)
+                    }
+                    for pos in positions
+                ]
             
             return portfolio_info
             
@@ -481,6 +488,110 @@ class AccountService:
         ]
         
         return mock_positions
+    
+    async def get_orders(
+        self,
+        account_id: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0
+    ) -> List[Order]:
+        """
+        Get orders for account.
+        
+        Args:
+            account_id: Specific account ID (optional)
+            limit: Maximum number of orders
+            offset: Offset for pagination
+            
+        Returns:
+            List of orders
+        """
+        try:
+            logger.info(f"Getting orders for account: {account_id or 'default'}")
+            
+            # TODO: Implement actual IBKR order retrieval
+            # For now, return mock orders
+            from api.v1.models.trading_models import OrderSide, OrderType, OrderStatus
+            
+            mock_orders = [
+                Order(
+                    order_id=12345,
+                    symbol="AAPL",
+                    side=OrderSide.BUY,
+                    order_type=OrderType.LIMIT,
+                    quantity=100,
+                    price=Decimal("220.00"),
+                    status=OrderStatus.FILLED,
+                    filled_quantity=100,
+                    avg_fill_price=Decimal("220.50"),
+                    commission=Decimal("1.00"),
+                    timestamp=datetime.now() - timedelta(hours=1)
+                ),
+                Order(
+                    order_id=12346,
+                    symbol="GOOGL",
+                    side=OrderSide.BUY,
+                    order_type=OrderType.MARKET,
+                    quantity=50,
+                    status=OrderStatus.FILLED,
+                    filled_quantity=50,
+                    avg_fill_price=Decimal("165.25"),
+                    commission=Decimal("0.50"),
+                    timestamp=datetime.now() - timedelta(hours=2)
+                )
+            ]
+            
+            # Apply pagination
+            start_idx = offset
+            end_idx = offset + limit
+            
+            return mock_orders[start_idx:end_idx]
+            
+        except Exception as e:
+            self.stats['errors'] += 1
+            logger.error(f"Error getting orders: {e}")
+            raise
+    
+    async def refresh_account_data(self, account_id: Optional[str] = None):
+        """
+        Force refresh of all account data from IBKR.
+        
+        Args:
+            account_id: Specific account ID (optional)
+        """
+        try:
+            logger.info(f"Refreshing account data for: {account_id or 'default'}")
+            
+            # Clear cache to force refresh
+            await self.clear_cache(account_id)
+            
+            # Force refresh account summary
+            await self.get_account_summary(
+                account_id=account_id,
+                use_cache=False,
+                force_refresh=True
+            )
+            
+            # Force refresh positions
+            await self.get_positions(
+                account_id=account_id,
+                use_cache=False,
+                force_refresh=True
+            )
+            
+            # Force refresh cash balances
+            await self.get_cash_balances(account_id=account_id)
+            
+            logger.info(f"Account data refreshed for: {account_id or 'default'}")
+            
+        except Exception as e:
+            self.stats['errors'] += 1
+            logger.error(f"Error refreshing account data: {e}")
+            raise
+    
+    def get_stats(self) -> Dict[str, Any]:
+        """Get service statistics."""
+        return self.stats.copy()
 
 
 # Global service instance

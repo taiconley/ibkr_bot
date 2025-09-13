@@ -119,26 +119,38 @@ class HistoricalDataRequest(BaseModel):
     use_cache: bool = Field(True, description="Whether to use cached data")
     force_refresh: bool = Field(False, description="Force refresh from source")
     
-    @validator('end_date')
-    def validate_date_range(cls, v, values):
-        """Validate end date is after start date."""
-        if 'start_date' in values and v <= values['start_date']:
-            raise ValueError("End date must be after start date")
-        return v
-    
     @validator('start_date', 'end_date')
-    def validate_date_not_future(cls, v):
-        """Validate dates are not in the future."""
-        if v > datetime.now():
+    def validate_and_fix_timezone(cls, v):
+        """Ensure dates are timezone-aware and not in the future."""
+        from datetime import timezone
+        
+        # Make timezone-aware if needed
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
+        
+        # Validate not in future (using timezone-aware comparison)
+        now = datetime.now(timezone.utc)
+        if v > now:
             raise ValueError("Date cannot be in the future")
         return v
     
-    @model_validator(mode='before')
+    @validator('end_date')
+    def validate_date_range(cls, v, values):
+        """Validate end date is after start date."""
+        if 'start_date' in values:
+            start_date = values['start_date']
+            # Both dates should now be timezone-aware from the previous validator
+            if v <= start_date:
+                raise ValueError("End date must be after start date")
+        return v
+    
+    @model_validator(mode='after')
     @classmethod
     def validate_date_range_size(cls, values):
         """Validate date range is reasonable."""
-        start_date = values.get('start_date')
-        end_date = values.get('end_date')
+        # This runs after field validation, so dates are already datetime objects
+        start_date = values.start_date
+        end_date = values.end_date
         
         if start_date and end_date:
             days_diff = (end_date - start_date).days
@@ -168,11 +180,37 @@ class BulkHistoricalDataRequest(BaseModel):
             raise ValueError("Symbols must be unique")
         return v
     
+    @validator('start_date', 'end_date')
+    def validate_and_fix_timezone(cls, v):
+        """Ensure dates are timezone-aware and not in the future."""
+        from datetime import timezone
+        
+        # Make timezone-aware if needed
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
+        
+        # Validate not in future (using timezone-aware comparison)
+        now = datetime.now(timezone.utc)
+        if v > now:
+            raise ValueError("Date cannot be in the future")
+        return v
+    
     @validator('end_date')
     def validate_date_range(cls, v, values):
         """Validate end date is after start date."""
-        if 'start_date' in values and v <= values['start_date']:
-            raise ValueError("End date must be after start date")
+        from datetime import timezone
+        
+        if 'start_date' in values:
+            start_date = values['start_date']
+            
+            # Ensure both dates are timezone-aware for comparison
+            if v.tzinfo is None:
+                v = v.replace(tzinfo=timezone.utc)
+            if start_date.tzinfo is None:
+                start_date = start_date.replace(tzinfo=timezone.utc)
+                
+            if v <= start_date:
+                raise ValueError("End date must be after start date")
         return v
 
 

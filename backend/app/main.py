@@ -19,7 +19,7 @@ from app.database import init_db, close_db
 from app.middleware import LoggingMiddleware, ErrorHandlingMiddleware, SecurityHeadersMiddleware, PerformanceMonitoringMiddleware, RequestSizeLimitMiddleware
 from services.core.cache_manager import cache_manager
 from services.core.event_system import event_dispatcher
-from api.v1.endpoints import data, strategies, backtests, trading, system, auth
+from api.v1.endpoints import data, strategies, backtests, trading, system, auth, account
 from api.websockets import live_data_ws, trading_ws
 
 # Configure logging
@@ -181,6 +181,7 @@ app.add_middleware(ErrorHandlingMiddleware)
 # Include API routers
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["authentication"])
 app.include_router(data.router, prefix="/api/v1/data", tags=["data"])
+app.include_router(account.router, prefix="/api/v1/account", tags=["account"])
 app.include_router(strategies.router, prefix="/api/v1/strategies", tags=["strategies"])
 app.include_router(backtests.router, prefix="/api/v1/backtests", tags=["backtests"])
 app.include_router(trading.router, prefix="/api/v1/trading", tags=["trading"])
@@ -207,6 +208,7 @@ async def api_info():
             "health": "/api/v1/system/health",
             "status": "/api/v1/system/status",
             "data": "/api/v1/data/",
+            "account": "/api/v1/account/",
             "strategies": "/api/v1/strategies/",
             "backtests": "/api/v1/backtests/",
             "trading": "/api/v1/trading/"
@@ -250,3 +252,4 @@ if __name__ == "__main__":
         reload=settings.DEBUG,
         log_level="info" if settings.DEBUG else "warning"
     )
+# Test hot reload

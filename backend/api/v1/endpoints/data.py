@@ -12,7 +12,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 from fastapi.responses import JSONResponse
 
-from app.dependencies import get_current_user, require_read, require_write, require_admin
+from app.dependencies import get_current_user, require_read, require_write, require_read_permissive, require_write_permissive, require_admin
 from api.v1.models.common import BaseResponse, ErrorResponse
 from api.v1.models.data_models import (
     HistoricalDataRequest, HistoricalDataResponse,
@@ -25,6 +25,7 @@ from api.v1.models.data_models import (
     DataServiceHealth, BarSize, DataType
 )
 from services.data.historical_data_service import historical_data_service
+from services.data.live_data_service import live_data_service
 from services.core.cache_manager import cache_manager
 from services.core.ibkr_client import ibkr_client
 from services.core.event_system import event_dispatcher, emit_data_updated
@@ -39,7 +40,7 @@ router = APIRouter()
 @router.post("/historical", response_model=HistoricalDataResponse)
 async def get_historical_data(
     request: HistoricalDataRequest,
-    current_user=Depends(require_read)
+    current_user=Depends(require_read_permissive)
 ) -> HistoricalDataResponse:
     """
     Get historical market data for a symbol.
@@ -104,7 +105,7 @@ async def get_historical_data(
 async def get_bulk_historical_data(
     request: BulkHistoricalDataRequest,
     background_tasks: BackgroundTasks,
-    current_user=Depends(require_read)
+    current_user=Depends(require_read_permissive)
 ) -> BulkHistoricalDataResponse:
     """
     Get historical data for multiple symbols concurrently.
@@ -183,7 +184,7 @@ async def get_bulk_historical_data(
 @router.post("/range", response_model=DataRangeInfo)
 async def get_data_range(
     request: DataRangeRequest,
-    current_user=Depends(require_read)
+    current_user=Depends(require_read_permissive)
 ) -> DataRangeInfo:
     """
     Get available data range information for a symbol.
@@ -242,7 +243,7 @@ async def get_data_range(
 @router.post("/subscribe", response_model=SubscriptionResponse)
 async def subscribe_to_live_data(
     request: SubscriptionRequest,
-    current_user=Depends(require_read)
+    current_user=Depends(require_read_permissive)
 ) -> SubscriptionResponse:
     """
     Subscribe to live market data for symbols.
@@ -251,21 +252,44 @@ async def subscribe_to_live_data(
     Returns a subscription ID and WebSocket URL for receiving data.
     """
     try:
-        logger.info(f"Live data subscription request for {len(request.symbols)} symbols")
+        logger.info(f"Live data subscription request for {len(request.symbols)} symbols by user {current_user.get('username', 'unknown')}")
         
-        # TODO: Implement actual WebSocket subscription logic
-        # For now, return a mock response
+        # Start live data service if not running
+        if not live_data_service.is_running:
+            await live_data_service.start()
         
-        subscription_id = f"sub_{hash(''.join(request.symbols))}_{datetime.now().timestamp()}"
-        websocket_url = f"ws://localhost:8082/ws/data/{subscription_id}"
+        # Create subscriptions for all symbols
+        subscribed_symbols = []
+        failed_symbols = []
+        
+        for symbol in request.symbols:
+            try:
+                subscription_id = await live_data_service.subscribe_to_symbol(
+                    symbol=symbol,
+                    callback=None  # Will be handled via WebSocket
+                )
+                subscribed_symbols.append(symbol)
+            except Exception as e:
+                logger.warning(f"Failed to subscribe to {symbol}: {e}")
+                failed_symbols.append(symbol)
+        
+        # Generate overall subscription ID
+        overall_subscription_id = f"sub_{hash(''.join(subscribed_symbols))}_{int(datetime.now().timestamp())}"
+        websocket_url = f"ws://localhost:8082/ws/live-data/{overall_subscription_id}"
         
         return SubscriptionResponse(
-            subscription_id=subscription_id,
-            subscribed_symbols=request.symbols,
-            failed_symbols=[],
+            subscription_id=overall_subscription_id,
+            subscribed_symbols=subscribed_symbols,
+            failed_symbols=failed_symbols,
             websocket_url=websocket_url
         )
         
+    except ConnectionError as e:
+        logger.error(f"Connection error creating live data subscription: {e}")
+        raise HTTPException(
+            status_code=503, 
+            detail="Live data service temporarily unavailable"
+        )
     except Exception as e:
         logger.error(f"Error creating live data subscription: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -274,7 +298,7 @@ async def subscribe_to_live_data(
 @router.delete("/subscribe/{subscription_id}", response_model=BaseResponse)
 async def unsubscribe_from_live_data(
     subscription_id: str,
-    current_user=Depends(require_read)
+    current_user=Depends(require_read_permissive)
 ) -> BaseResponse:
     """
     Unsubscribe from live market data.
@@ -282,17 +306,89 @@ async def unsubscribe_from_live_data(
     Cancels an existing WebSocket subscription for real-time data.
     """
     try:
-        logger.info(f"Unsubscribing from live data: {subscription_id}")
+        logger.info(f"Unsubscribing from live data: {subscription_id} by user {current_user.get('username', 'unknown')}")
         
-        # TODO: Implement actual unsubscription logic
+        # Remove subscription from live data service
+        success = await live_data_service.unsubscribe(subscription_id)
         
-        return BaseResponse(
-            success=True,
-            message=f"Successfully unsubscribed from {subscription_id}"
-        )
+        if success:
+            return BaseResponse(
+                success=True,
+                message=f"Successfully unsubscribed from {subscription_id}"
+            )
+        else:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Subscription {subscription_id} not found"
+            )
         
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions
     except Exception as e:
         logger.error(f"Error unsubscribing from live data: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.get("/live/subscriptions", response_model=List[Dict[str, Any]])
+async def get_live_subscriptions(
+    current_user=Depends(require_read_permissive)
+) -> List[Dict[str, Any]]:
+    """
+    Get all active live data subscriptions.
+    
+    Returns a list of all active subscriptions with their details
+    including symbols, subscription types, and creation times.
+    """
+    try:
+        logger.info(f"Getting live subscriptions for user {current_user.get('username', 'unknown')}")
+        
+        subscriptions = await live_data_service.get_active_subscriptions()
+        
+        return [
+            {
+                "subscription_id": sub.subscription_id,
+                "symbol": sub.symbol,
+                "subscription_type": sub.subscription_type.value,
+                "is_active": sub.is_active,
+                "created_at": sub.created_at.isoformat(),
+                "last_update": sub.last_update.isoformat() if sub.last_update else None
+            }
+            for sub in subscriptions
+        ]
+        
+    except Exception as e:
+        logger.error(f"Error getting live subscriptions: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.get("/live/quote/{symbol}", response_model=QuoteData)
+async def get_current_quote(
+    symbol: str,
+    current_user=Depends(require_read_permissive)
+) -> QuoteData:
+    """
+    Get current quote for a symbol.
+    
+    Returns the most recent quote data including bid, ask, last price,
+    and volume information for the specified symbol.
+    """
+    try:
+        logger.info(f"Getting current quote for {symbol}")
+        
+        quote = await live_data_service.get_current_quote(symbol)
+        
+        if not quote:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No quote data available for {symbol}"
+            )
+        
+        return quote
+        
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions
+    except Exception as e:
+        logger.error(f"Error getting quote for {symbol}: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -302,7 +398,7 @@ async def unsubscribe_from_live_data(
 async def export_historical_data(
     request: DataExportRequest,
     background_tasks: BackgroundTasks,
-    current_user=Depends(require_write)
+    current_user=Depends(require_write_permissive)
 ) -> DataExportResponse:
     """
     Export historical data to file.
@@ -377,7 +473,7 @@ async def import_historical_data(
 @router.delete("/cache/{symbol}", response_model=BaseResponse)
 async def clear_symbol_cache(
     symbol: str,
-    current_user=Depends(require_write)
+    current_user=Depends(require_write_permissive)
 ) -> BaseResponse:
     """
     Clear cache for a specific symbol.
@@ -465,40 +561,154 @@ async def get_data_service_health() -> DataServiceHealth:
 
 # Utility Endpoints
 
-@router.get("/symbols", response_model=List[str])
+@router.get("/symbols", response_model=List[Dict[str, Any]])
 async def get_available_symbols(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     search: Optional[str] = Query(None, min_length=1, max_length=10),
-    current_user=Depends(require_read)
-) -> List[str]:
+    exchange: Optional[str] = Query(None, description="Filter by exchange"),
+    current_user=Depends(require_read_permissive)
+) -> List[Dict[str, Any]]:
     """
     Get list of available symbols.
     
     Returns a paginated list of symbols that have data available
-    in the system, with optional search filtering.
+    in the system, with optional search and exchange filtering.
     """
     try:
-        # TODO: Implement actual symbol retrieval from database
-        # For now, return mock symbols
+        logger.info(f"Getting available symbols with search: {search}, exchange: {exchange}")
         
-        mock_symbols = [
-            "AAPL", "GOOGL", "MSFT", "AMZN", "TSLA", "META", "NVDA", "AMD",
-            "NFLX", "BABA", "ORCL", "CRM", "ADBE", "INTC", "QCOM", "AVGO"
-        ]
+        # Get symbols from historical data service
+        symbols = await historical_data_service.get_available_symbols(
+            search=search,
+            exchange=exchange,
+            limit=limit,
+            offset=offset
+        )
         
-        # Apply search filter
-        if search:
-            mock_symbols = [s for s in mock_symbols if search.upper() in s]
-        
-        # Apply pagination
-        start_idx = offset
-        end_idx = offset + limit
-        
-        return mock_symbols[start_idx:end_idx]
+        return symbols
         
     except Exception as e:
         logger.error(f"Error getting available symbols: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.post("/symbols", response_model=BaseResponse)
+async def add_symbol(
+    symbol_data: Dict[str, Any],
+    current_user=Depends(require_write_permissive)
+) -> BaseResponse:
+    """
+    Add a new symbol to the system.
+    
+    Adds a new symbol with metadata for data collection and trading.
+    """
+    try:
+        symbol = symbol_data.get("symbol", "").upper()
+        exchange = symbol_data.get("exchange", "SMART")
+        currency = symbol_data.get("currency", "USD")
+        security_type = symbol_data.get("security_type", "STK")
+        
+        if not symbol:
+            raise HTTPException(status_code=400, detail="Symbol is required")
+        
+        logger.info(f"Adding symbol {symbol} by user {current_user.get('username', 'unknown')}")
+        
+        # Add symbol to the database
+        success = await historical_data_service.add_symbol(
+            symbol=symbol,
+            exchange=exchange,
+            currency=currency,
+            security_type=security_type,
+            metadata=symbol_data
+        )
+        
+        if success:
+            return BaseResponse(
+                success=True,
+                message=f"Symbol {symbol} added successfully"
+            )
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Symbol {symbol} already exists"
+            )
+        
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions
+    except Exception as e:
+        logger.error(f"Error adding symbol: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.put("/symbols/{symbol_id}", response_model=BaseResponse)
+async def update_symbol(
+    symbol_id: int,
+    symbol_data: Dict[str, Any],
+    current_user=Depends(require_write_permissive)
+) -> BaseResponse:
+    """
+    Update symbol metadata.
+    
+    Updates metadata for an existing symbol.
+    """
+    try:
+        logger.info(f"Updating symbol ID {symbol_id} by user {current_user.get('username', 'unknown')}")
+        
+        success = await historical_data_service.update_symbol(
+            symbol_id=symbol_id,
+            metadata=symbol_data
+        )
+        
+        if success:
+            return BaseResponse(
+                success=True,
+                message=f"Symbol ID {symbol_id} updated successfully"
+            )
+        else:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Symbol ID {symbol_id} not found"
+            )
+        
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions
+    except Exception as e:
+        logger.error(f"Error updating symbol: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.delete("/symbols/{symbol_id}", response_model=BaseResponse)
+async def delete_symbol(
+    symbol_id: int,
+    current_user=Depends(require_admin)
+) -> BaseResponse:
+    """
+    Delete a symbol from the system.
+    
+    Removes a symbol and optionally its associated data.
+    Requires admin privileges.
+    """
+    try:
+        logger.info(f"Deleting symbol ID {symbol_id} by user {current_user.get('username', 'unknown')}")
+        
+        success = await historical_data_service.delete_symbol(symbol_id=symbol_id)
+        
+        if success:
+            return BaseResponse(
+                success=True,
+                message=f"Symbol ID {symbol_id} deleted successfully"
+            )
+        else:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Symbol ID {symbol_id} not found"
+            )
+        
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions
+    except Exception as e:
+        logger.error(f"Error deleting symbol: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

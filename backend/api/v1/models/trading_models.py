@@ -98,6 +98,32 @@ class TradingRequest(BaseModel):
     parameters: Dict[str, Any] = {}
 
 
+class PortfolioValue(BaseModel):
+    """Portfolio value information."""
+    total_value: Decimal = Field(..., description="Total portfolio value")
+    cash_value: Decimal = Field(..., description="Cash value")
+    position_value: Decimal = Field(..., description="Position value")
+    unrealized_pnl: Decimal = Field(..., description="Unrealized P&L")
+    realized_pnl: Decimal = Field(..., description="Realized P&L")
+    currency: str = Field("USD", description="Base currency")
+    position_count: int = Field(..., description="Number of positions")
+    last_updated: datetime = Field(..., description="Last update timestamp")
+    details: Optional[Dict[str, Any]] = Field(None, description="Detailed breakdown")
+
+
+class AccountRequest(BaseModel):
+    """Request model for account operations."""
+    account_id: Optional[str] = Field(None, description="Account ID")
+    include_details: bool = Field(False, description="Include detailed information")
+
+
+class PositionRequest(BaseModel):
+    """Request model for position operations."""
+    account_id: Optional[str] = Field(None, description="Account ID")
+    symbol: Optional[str] = Field(None, description="Filter by symbol")
+    status: Optional[str] = Field(None, description="Filter by status")
+
+
 class TradingResponse(BaseModel):
     """Response model for trading data (placeholder)."""
     deployment_id: int
